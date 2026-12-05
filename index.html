@@ -2016,7 +2016,7 @@ $("sectionsEditor").addEventListener("drop",e=>{const row=e.target.closest("[dat
 $("sectionsEditor").addEventListener("dragend",()=>{draggedSectionId=null;});
 $("saveLayoutBtn").addEventListener("click",async()=>{const msg=$("layoutMessage");try{sections.forEach((s,i)=>s.order=i);await setDoc(doc(db,"settings","homepage"),{sections:sections.map(({id,label,enabled,order})=>({id,label,enabled,order})),updatedAt:serverTimestamp(),updatedBy:currentUser.uid},{merge:true});msg.textContent="Homepage layout saved.";}catch(e){msg.textContent=`Save failed: ${e.message}`;}});
 async function startAdmin(user, attempt = authAttempt){
-  if (!user || user.uid !== ADMIN_UID || user.emailVerified !== true) {
+  if(!user || user.uid !== ADMIN_UID || user.emailVerified !== true){
     showAdminDenied("This account is not the single approved administrator or its email is not verified.");
     return;
   }
@@ -2026,45 +2026,29 @@ async function startAdmin(user, attempt = authAttempt){
   setGateMessage("Refreshing verified administrator credentials…", "success");
 
   try {
-    // IMPORTANT: Firestore Rules evaluate the email_verified claim inside the ID token.
-    // user.reload() refreshes the profile; getIdToken(true) refreshes the token claim.
+    // Refresh the Firebase ID token so Firestore Rules receive the latest
+    // email_verified claim. The Admin identity comes from the fixed UID;
+    // an Admin profile document is NOT required to grant or confirm Admin access.
     dashboardLoadStep = "refreshing the Firebase ID token";
     await user.getIdToken(true);
     const tokenResult = await user.getIdTokenResult();
 
     if (user.uid !== ADMIN_UID || tokenResult.claims.email_verified !== true) {
-      throw new Error("The refreshed Firebase ID token does not contain the verified Admin identity.");
+      throw new Error("The refreshed Firebase ID token is missing the verified Admin claim. Verify the Admin email, sign out, and sign in again.");
     }
 
     setGateMessage("Identity verified. Loading protected management data…", "success");
 
-    // Create the fixed Admin's profile only if it does not already exist.
-    // The fixed UID—not this profile document—is what grants Admin privileges.
-    dashboardLoadStep = `checking profile users/${ADMIN_UID}`;
-    const profileRef = doc(db, "users", ADMIN_UID);
-    const profileSnap = await getDoc(profileRef);
-    if (!profileSnap.exists()) {
-      const displayName = (user.displayName || user.email?.split("@")[0] || "Admin").slice(0, 50);
-      dashboardLoadStep = `creating the Admin profile users/${ADMIN_UID}`;
-      await setDoc(profileRef, {
-        uid: ADMIN_UID,
-        email: user.email || "",
-        displayName,
-        status: "active",
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      });
-    }
-
-    // Load each collection with an exact error stage for easier diagnosis.
+    // Load Admin collections only after fixed-UID and verified-token checks.
+    // Do not read or create users/{ADMIN_UID}; this avoids an unnecessary
+    // profile-read permission dependency during Admin sign-in.
     await refreshAll();
     await loadLayout();
 
-    if (attempt !== authAttempt || !auth.currentUser || auth.currentUser.uid !== ADMIN_UID) {
+    if(attempt !== authAttempt || !auth.currentUser || auth.currentUser.uid !== ADMIN_UID){
       return;
     }
 
-    // Refresh token once more after profile reads before displaying Admin UI.
     await auth.currentUser.getIdToken(true);
     currentUser = auth.currentUser;
     $("adminEmail").textContent = currentUser.email || "Verified Admin";
@@ -2072,13 +2056,13 @@ async function startAdmin(user, attempt = authAttempt){
     $("adminTopbar").classList.remove("hidden");
     $("dashboardView").classList.remove("hidden");
     showPanel("overview");
-  } catch (error) {
+  } catch(error) {
     console.error(`Admin dashboard failed at stage: ${dashboardLoadStep}`, error);
     currentUser = null;
     const code = error.code ? ` [${error.code}]` : "";
     const detail = error.message || "Unknown error";
     showAdminLogin(
-      `Dashboard could not load. Failed while ${dashboardLoadStep}.${code} ${detail} Check that the matching Firestore Rules are published to project mediahub-d01e8.`,
+      `Dashboard could not load. Failed while ${dashboardLoadStep}.${code} ${detail} Check the matching Firestore Rules in project mediahub-d01e8.`,
       "error"
     );
   }
@@ -2119,3 +2103,4 @@ onAuthStateChanged(auth,handleAdminAuthState);
  </body>
 </html>
 
+s
