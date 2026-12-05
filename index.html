@@ -1820,6 +1820,7 @@ const $=id=>document.getElementById(id);const safe=v=>String(v??"").replace(/[&<
 let currentUser=null,media=[],categories=[],comments=[],members=[],sections=[{id:"hero",label:"Hero introduction",enabled:true,order:0},{id:"featured",label:"Featured resources",enabled:true,order:1},{id:"library",label:"Media Library",enabled:true,order:2},{id:"topics",label:"Explore Topics",enabled:true,order:3},{id:"about",label:"Community / About",enabled:true,order:4}];
 let authAttempt = 0;
 let pendingGateMessage = "";
+let dashboardLoadStep = "starting";
 function setGateMessage(message="",type=""){
   const box=$("adminAuthMessage");
   box.textContent=message;
@@ -1938,7 +1939,35 @@ function slugify(text){return text.toLowerCase().trim().replace(/[^a-z0-9]+/g,"-
 function isHttpUrl(value){if(!value.trim())return true;try{const u=new URL(value);return u.protocol==="https:";}catch{return false;}}
 function parseYoutube(value){if(!value.trim())return "";try{const u=new URL(value);let id="";if(u.hostname.endsWith("youtu.be"))id=u.pathname.split("/").filter(Boolean)[0]||"";else if(u.hostname==="youtube.com"||u.hostname.endsWith(".youtube.com")){id=u.searchParams.get("v")||"";if(!id){const p=u.pathname.split("/").filter(Boolean);if(["embed","shorts","live"].includes(p[0]))id=p[1]||"";}}return /^[A-Za-z0-9_-]{11}$/.test(id)?id:"";}catch{return "";}}
 function statusPill(status){const c=status==="published"||status==="active"||status==="visible"?"":"warn";return `<span class="status-dot ${c}">${safe(status||"unknown")}</span>`;}
-async function refreshAll(){const [m,c,cm,u]=await Promise.all([getDocs(collection(db,"media")),getDocs(collection(db,"categories")),getDocs(collection(db,"comments")),getDocs(collection(db,"users"))]);media=m.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.order??999)-(b.order??999));categories=c.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.order??999)-(b.order??999));comments=cm.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));members=u.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.displayName||"").localeCompare(b.displayName||""));renderAll();}
+async function readAdminCollection(name){
+  dashboardLoadStep = `reading the "${name}" collection`;
+  try {
+    return await getDocs(collection(db, name));
+  } catch (error) {
+    console.error(`Firestore read failed for collection: ${name}`, error);
+    error.message = `Could not read the "${name}" collection. ${error.message || "Missing or insufficient permissions."}`;
+    throw error;
+  }
+}
+
+async function refreshAll(){
+  // Read sequentially so the error message identifies the exact collection
+  // whose Firestore rule denied access. This is more useful than Promise.all.
+  const m = await readAdminCollection("media");
+  const c = await readAdminCollection("categories");
+  const cm = await readAdminCollection("comments");
+  const u = await readAdminCollection("users");
+
+  media = m.docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+  categories = c.docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+  comments = cm.docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  members = u.docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (a.displayName || "").localeCompare(b.displayName || ""));
+  renderAll();
+}
 function renderAll(){ $("countMedia").textContent=media.length;$("countCategories").textContent=categories.length;$("countMembers").textContent=members.length;$("countComments").textContent=comments.filter(c=>c.status==="visible").length;
 $("mediaTable").innerHTML=media.map(x=>`<tr><td><strong>${safe(x.title)}</strong><br><small class="muted">${safe(categories.find(c=>c.id===x.categoryId)?.name||"General")}</small></td><td>${safe(x.kind)}</td><td>${statusPill(x.status)}</td><td>${x.featured?"Yes":"No"}</td><td><div class="table-actions"><button class="btn btn-small" data-edit-media="${safe(x.id)}" type="button">Edit</button><button class="btn btn-small btn-danger" data-delete-media="${safe(x.id)}" type="button">Delete</button></div></td></tr>`).join("")||'<tr><td colspan="5" class="muted">No resources yet.</td></tr>';
 $("categoryTable").innerHTML=categories.map(x=>`<tr><td><strong>${safe(x.name)}</strong></td><td>${safe(x.id)}</td><td>${statusPill(x.active===false?"inactive":"active")}</td><td><div class="table-actions"><button class="btn btn-small" data-toggle-category="${safe(x.id)}" type="button">${x.active===false?"Enable":"Disable"}</button><button class="btn btn-small btn-danger" data-delete-category="${safe(x.id)}" type="button">Delete</button></div></td></tr>`).join("")||'<tr><td colspan="4" class="muted">No categories yet.</td></tr>';
@@ -1956,7 +1985,27 @@ $("categoryTable").addEventListener("click",async e=>{const tog=e.target.closest
 $("commentsTable").addEventListener("click",async e=>{const tog=e.target.closest("[data-toggle-comment]"),del=e.target.closest("[data-delete-comment]");try{if(tog){const x=comments.find(c=>c.id===tog.dataset.toggleComment);await updateDoc(doc(db,"comments",x.id),{status:x.status==="visible"?"hidden":"visible",moderatedAt:serverTimestamp(),moderatedBy:currentUser.uid});}else if(del&&confirm("Permanently delete this comment?")){await deleteDoc(doc(db,"comments",del.dataset.deleteComment));}else return;await refreshAll();}catch(err){alert(`Comment action failed: ${err.message}`);}});
 $("membersTable").addEventListener("click",async e=>{const b=e.target.closest("[data-toggle-member]");if(!b)return;const x=members.find(m=>m.id===b.dataset.toggleMember);if(!x)return;if(x.id===ADMIN_UID){alert("The single configured Admin account is protected and cannot be blocked here.");return;}const next=x.status==="suspended"?"active":"suspended";if(!confirm(`${next==="suspended"?"Allow comments for":"Block comments for"} ${x.email||x.id}?`))return;try{await updateDoc(doc(db,"users",x.id),{status:next,updatedAt:serverTimestamp()});await refreshAll();}catch(err){alert(`Member update failed: ${err.message}`);}});
 const sectionDefaults=[{id:"hero",label:"Hero introduction",enabled:true,order:0},{id:"featured",label:"Featured resources",enabled:true,order:1},{id:"library",label:"Media Library",enabled:true,order:2},{id:"topics",label:"Explore Topics",enabled:true,order:3},{id:"about",label:"Community / About",enabled:true,order:4}];
-async function loadLayout(){try{const snap=await getDoc(doc(db,"settings","homepage"));if(snap.exists()&&Array.isArray(snap.data().sections)){const saved=snap.data().sections;sections=sectionDefaults.map(d=>({...d,...(saved.find(s=>s.id===d.id)||{})})).sort((a,b)=>(a.order??99)-(b.order??99));}else sections=sectionDefaults.map(x=>({...x}));}catch(e){console.warn(e);sections=sectionDefaults.map(x=>({...x}));}renderSections();}
+async function loadLayout(){
+  dashboardLoadStep = 'reading document "settings/homepage"';
+  let snap;
+  try {
+    snap = await getDoc(doc(db, "settings", "homepage"));
+  } catch (error) {
+    console.error("Firestore read failed for settings/homepage", error);
+    error.message = `Could not read "settings/homepage". ${error.message || "Missing or insufficient permissions."}`;
+    throw error;
+  }
+
+  if (snap.exists() && Array.isArray(snap.data().sections)) {
+    const saved = snap.data().sections;
+    sections = sectionDefaults
+      .map(item => ({ ...item, ...(saved.find(section => section.id === item.id) || {}) }))
+      .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+  } else {
+    sections = sectionDefaults.map(item => ({ ...item }));
+  }
+  renderSections();
+}
 function renderSections(){sections.sort((a,b)=>(a.order??99)-(b.order??99));$("sectionsEditor").innerHTML=sections.map((s,i)=>`<div class="section-row" draggable="true" data-section-row="${safe(s.id)}"><input type="checkbox" data-section-enabled="${safe(s.id)}" ${s.enabled!==false?"checked":""}><div style="flex:1"><strong>${safe(s.label)}</strong><br><small>${safe(s.id)}</small></div><div class="row-buttons"><button type="button" data-section-up="${i}" ${i===0?"disabled":""}>↑</button><button type="button" data-section-down="${i}" ${i===sections.length-1?"disabled":""}>↓</button></div></div>`).join("");}
 $("sectionsEditor").addEventListener("click",e=>{const up=e.target.closest("[data-section-up]"),down=e.target.closest("[data-section-down]");if(!up&&!down)return;const i=Number((up||down).dataset.sectionUp??(up||down).dataset.sectionDown);const j=up?i-1:i+1;[sections[i],sections[j]]=[sections[j],sections[i]];sections.forEach((s,n)=>s.order=n);renderSections();});
 $("sectionsEditor").addEventListener("change",e=>{const c=e.target.closest("[data-section-enabled]");if(!c)return;const s=sections.find(x=>x.id===c.dataset.sectionEnabled);if(s)s.enabled=c.checked;});
@@ -1966,35 +2015,72 @@ $("sectionsEditor").addEventListener("dragover",e=>{if(e.target.closest("[data-s
 $("sectionsEditor").addEventListener("drop",e=>{const row=e.target.closest("[data-section-row]");if(!row||!draggedSectionId)return;e.preventDefault();const from=sections.findIndex(x=>x.id===draggedSectionId),to=sections.findIndex(x=>x.id===row.dataset.sectionRow);if(from<0||to<0||from===to)return;const [moved]=sections.splice(from,1);sections.splice(to,0,moved);sections.forEach((s,i)=>s.order=i);draggedSectionId=null;renderSections();});
 $("sectionsEditor").addEventListener("dragend",()=>{draggedSectionId=null;});
 $("saveLayoutBtn").addEventListener("click",async()=>{const msg=$("layoutMessage");try{sections.forEach((s,i)=>s.order=i);await setDoc(doc(db,"settings","homepage"),{sections:sections.map(({id,label,enabled,order})=>({id,label,enabled,order})),updatedAt:serverTimestamp(),updatedBy:currentUser.uid},{merge:true});msg.textContent="Homepage layout saved.";}catch(e){msg.textContent=`Save failed: ${e.message}`;}});
-async function startAdmin(user,attempt=authAttempt){
-  if(!user || user.uid!==ADMIN_UID || user.emailVerified!==true){
+async function startAdmin(user, attempt = authAttempt){
+  if (!user || user.uid !== ADMIN_UID || user.emailVerified !== true) {
     showAdminDenied("This account is not the single approved administrator or its email is not verified.");
     return;
   }
-  currentUser=user;
+
+  currentUser = user;
   showAdminLoading();
-  setGateMessage("Identity verified. Loading protected management data…","success");
-  try{
-    // Ensure the fixed Admin has a profile; this profile does not grant Admin permissions.
-    const profileRef=doc(db,"users",user.uid);
-    const profileSnap=await getDoc(profileRef);
-    if(!profileSnap.exists()){
-      const displayName=(user.displayName||user.email?.split("@")[0]||"Admin").slice(0,50);
-      await setDoc(profileRef,{uid:user.uid,email:user.email,displayName,status:"active",createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+  setGateMessage("Refreshing verified administrator credentials…", "success");
+
+  try {
+    // IMPORTANT: Firestore Rules evaluate the email_verified claim inside the ID token.
+    // user.reload() refreshes the profile; getIdToken(true) refreshes the token claim.
+    dashboardLoadStep = "refreshing the Firebase ID token";
+    await user.getIdToken(true);
+    const tokenResult = await user.getIdTokenResult();
+
+    if (user.uid !== ADMIN_UID || tokenResult.claims.email_verified !== true) {
+      throw new Error("The refreshed Firebase ID token does not contain the verified Admin identity.");
     }
-    // Fetch private dashboard data only after UID and verified-email checks pass.
-    await Promise.all([refreshAll(),loadLayout()]);
-    if(attempt!==authAttempt || !auth.currentUser || auth.currentUser.uid!==ADMIN_UID){return;}
-    currentUser=auth.currentUser;
-    $("adminEmail").textContent=currentUser.email||"Verified Admin";
+
+    setGateMessage("Identity verified. Loading protected management data…", "success");
+
+    // Create the fixed Admin's profile only if it does not already exist.
+    // The fixed UID—not this profile document—is what grants Admin privileges.
+    dashboardLoadStep = `checking profile users/${ADMIN_UID}`;
+    const profileRef = doc(db, "users", ADMIN_UID);
+    const profileSnap = await getDoc(profileRef);
+    if (!profileSnap.exists()) {
+      const displayName = (user.displayName || user.email?.split("@")[0] || "Admin").slice(0, 50);
+      dashboardLoadStep = `creating the Admin profile users/${ADMIN_UID}`;
+      await setDoc(profileRef, {
+        uid: ADMIN_UID,
+        email: user.email || "",
+        displayName,
+        status: "active",
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+    }
+
+    // Load each collection with an exact error stage for easier diagnosis.
+    await refreshAll();
+    await loadLayout();
+
+    if (attempt !== authAttempt || !auth.currentUser || auth.currentUser.uid !== ADMIN_UID) {
+      return;
+    }
+
+    // Refresh token once more after profile reads before displaying Admin UI.
+    await auth.currentUser.getIdToken(true);
+    currentUser = auth.currentUser;
+    $("adminEmail").textContent = currentUser.email || "Verified Admin";
     $("adminAuthView").classList.add("hidden");
     $("adminTopbar").classList.remove("hidden");
     $("dashboardView").classList.remove("hidden");
     showPanel("overview");
-  }catch(e){
-    console.error(e);
-    currentUser=null;
-    showAdminLogin(`The dashboard could not load. Confirm that the latest Firestore Rules are published. Details: ${e.message||"Permission denied"}`,"error");
+  } catch (error) {
+    console.error(`Admin dashboard failed at stage: ${dashboardLoadStep}`, error);
+    currentUser = null;
+    const code = error.code ? ` [${error.code}]` : "";
+    const detail = error.message || "Unknown error";
+    showAdminLogin(
+      `Dashboard could not load. Failed while ${dashboardLoadStep}.${code} ${detail} Check that the matching Firestore Rules are published to project mediahub-d01e8.`,
+      "error"
+    );
   }
 }
 async function handleAdminAuthState(user){
@@ -2010,15 +2096,22 @@ async function handleAdminAuthState(user){
     try{await signOut(auth);}catch(error){console.error("Could not clear unauthorized session",error);}
     return;
   }
-  try{await user.reload();}catch(error){console.warn("Could not refresh user profile",error);}
-  const refreshed=auth.currentUser||user;
-  if(refreshed.uid!==ADMIN_UID){
+  try {
+    await user.reload();
+  } catch (error) {
+    console.warn("Could not refresh user profile", error);
+  }
+  const refreshed = auth.currentUser || user;
+  if (refreshed.uid !== ADMIN_UID) {
     pendingGateMessage="Access denied. The signed-in account does not match the authorized Admin UID.";
     try{await signOut(auth);}catch(error){console.error(error);}
     return;
   }
-  if(refreshed.emailVerified!==true){showAdminVerification(refreshed);return;}
-  await startAdmin(refreshed,attempt);
+  if (refreshed.emailVerified !== true) {
+    showAdminVerification(refreshed);
+    return;
+  }
+  await startAdmin(refreshed, attempt);
 }
 onAuthStateChanged(auth,handleAdminAuthState);
 
