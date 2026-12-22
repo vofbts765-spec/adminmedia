@@ -64,8 +64,8 @@ const WORKSPACES = Object.freeze({
     previewUrl: null, defaultPanel: 'alfachatAdmin', panels: ['alfachatAdmin']
   },
   cyberToolkit: {
-    id: 'cyberToolkit', name: 'Cyber Toolkit', url: 'https://cytoolkit.netlify.app/',
-    previewUrl: 'https://cytoolkit.netlify.app/?cmsPreview=1',
+    id: 'cyberToolkit', name: 'Cyber Toolkit', url: 'https://vofbts765-spec.github.io/cyber_toll_kit//',
+    previewUrl: 'https://vofbts765-spec.github.io/cyber_toll_kit/?cmsPreview=1',
     defaultPanel: 'cyberToolkit', panels: ['cyberToolkit']
   }
 });
