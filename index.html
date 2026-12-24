@@ -1151,7 +1151,8 @@ body[data-theme="light"] #mediaHubPanel .mh-conversation-message-meta strong,bod
                 <label class="field"><span>Content type</span><select id="mhMediaKind"><option value="video">Video (YouTube / Vimeo / direct)</option><option value="poc">Research POC</option><option value="article">Tutorial / Article</option><option value="image">Image</option><option value="pdf">PDF document</option><option value="resource">Other resource / website</option></select></label>
                 <label class="field"><span>Category</span><select id="mhMediaCategory"></select></label>
                 <label class="field"><span>Publication status</span><select id="mhMediaStatus"><option value="draft">Draft</option><option value="published">Published</option><option value="hidden">Hidden (Admin only)</option></select></label>
-                <p class="field full" style="margin:-5px 0 0;color:var(--muted);font-size:11px;line-height:1.6">Hidden resources are shown in the Public Media Hub only to the verified Admin account. Regular members and visitors cannot see or open them.</p>
+                <label class="field"><span>Who can view this resource?</span><select id="mhMediaVisibility"><option value="public">Public — anyone can view</option><option value="members">Signed-in members — verified accounts only</option><option value="admin">Admin only — private to administrator</option></select></label>
+                <p class="field full" style="margin:-5px 0 0;color:var(--muted);font-size:11px;line-height:1.6">Audience controls access inside Media Hub. Member-only resources require a signed-in, email-verified active account. Admin-only resources never appear to members or guests. For Google Drive / Dropbox links, also set matching restrictions at the file provider; a publicly shared external link remains public outside this Hub.</p>
                 <label class="field full"><span>Video URL (YouTube, Vimeo, Dailymotion or direct MP4 / WebM)</span><input id="mhYoutubeUrl" type="url" placeholder="https://…"></label>
                 <label class="field full"><span>PDF / article / image / external resource URL (HTTPS only)</span><input id="mhResourceUrl" type="url" placeholder="Google Drive share link, Dropbox link, PDF or website URL"></label>
                 <label class="field full"><span>Thumbnail / cover image URL (optional, HTTPS only)</span><input id="mhThumbnailUrl" type="url" placeholder="https://…"></label><p class="field full" style="margin:0;color:var(--muted);font-size:11px;line-height:1.6">For Google Drive or Dropbox, set the resource to the intended sharing level and paste its share URL above. Ensure external resources are accessible to your intended audience.</p>
@@ -1165,7 +1166,7 @@ body[data-theme="light"] #mediaHubPanel .mh-conversation-message-meta strong,bod
             <div class="card">
               <div class="panel-head"><div><h3>Media library</h3><p>Edit, publish, hide, reorder or delete every item used by the public website.</p></div><button id="mhPublishDrafts" class="btn primary" type="button">Publish all drafts</button></div>
               <div class="mh-toolbar"><input id="mhSearch" type="search" placeholder="Search title, description or category"><select id="mhFilterStatus"><option value="all">All statuses</option><option value="published">Published</option><option value="draft">Drafts</option><option value="hidden">Hidden</option></select><select id="mhFilterKind"><option value="all">All types</option><option value="video">Videos</option><option value="poc">POCs</option><option value="article">Articles</option><option value="image">Images</option><option value="pdf">PDFs</option><option value="resource">Other resources</option></select></div>
-              <div class="table-wrap"><table class="mh-table"><thead><tr><th>Resource</th><th>Type</th><th>Category</th><th>Status</th><th>Featured</th><th>Views</th><th>Likes</th><th>Dislikes</th><th>Actions</th></tr></thead><tbody id="mhMediaTable"><tr><td colspan="9">Connect the Media Hub Admin account first.</td></tr></tbody></table></div>
+              <div class="table-wrap"><table class="mh-table"><thead><tr><th>Resource</th><th>Type</th><th>Category</th><th>Audience</th><th>Status</th><th>Featured</th><th>Views</th><th>Likes</th><th>Dislikes</th><th>Actions</th></tr></thead><tbody id="mhMediaTable"><tr><td colspan="10">Connect the Media Hub Admin account first.</td></tr></tbody></table></div>
             </div>
 
             <div class="card">
@@ -1205,7 +1206,11 @@ body[data-theme="light"] #mediaHubPanel .mh-conversation-message-meta strong,bod
             </div>
 
             <div class="card">
-              <div class="panel-head"><div><h3>Member management</h3><p>Suspend or restore member commenting. This does not delete or disable their CyberALFA sign-in account.</p></div></div>
+              <div class="panel-head">
+                <div><h3>Member management</h3><p>Suspend or restore member commenting. This does not delete or disable their CyberALFA sign-in account.</p></div>
+                <button id="mhSyncUsernameRegistry" class="btn primary" type="button">Initialize / repair unique usernames</button>
+              </div>
+              <p id="mhUsernameRegistryNotice" class="status" role="status" aria-live="polite">Unique username registry has not been initialized. Publish the updated Media Hub Firestore Rules, then run the one-time setup here before allowing new registrations.</p>
               <div class="table-wrap"><table class="mh-table"><thead><tr><th>Member</th><th>Email</th><th>UID</th><th>Status</th><th>Actions</th></tr></thead><tbody id="mhMembersTable"></tbody></table></div>
             </div>
 
