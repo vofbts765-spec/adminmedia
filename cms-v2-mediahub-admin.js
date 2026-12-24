@@ -5,7 +5,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
   getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc,
-  updateDoc, deleteDoc, serverTimestamp, onSnapshot, writeBatch
+  updateDoc, deleteDoc, serverTimestamp, onSnapshot, writeBatch, runTransaction
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 // The CMS's original Firebase project remains untouched. This named app is
@@ -54,6 +54,18 @@ function dateLabel(value) {
   if (value instanceof Date) return value.toLocaleDateString();
   return "—";
 }
+function normalizeMemberUsername(value) { return String(value || "").trim().toLowerCase(); }
+function validMemberUsername(value) {
+  const key = normalizeMemberUsername(value);
+  return /^[a-z0-9_]{3,24}$/.test(key)
+    && !["admin", "administrator", "cyberalfa", "cyberalfa_admin", "support", "moderator"].includes(key);
+}
+function createdAtMillis(value) {
+  if (value?.toMillis) return value.toMillis();
+  if (typeof value?.seconds === "number") return value.seconds * 1000;
+  if (value instanceof Date) return value.getTime();
+  return 0;
+}
 function message(id, value, kind = "") {
   const target = $(id); if (!target) return;
   target.textContent = String(value ?? "").replace(/firebase/gi, "CyberALFA").replace(/mediahub-d01e8/gi, "Media Hub");
@@ -66,7 +78,9 @@ export async function initMediaHubAdmin() {
   const auth = getAuth(app);
   const db = getFirestore(app);
   let hubUser = null;
-  let media = [], categories = [], comments = [], members = [], conversations = [];
+  let media = [], categories = [], comments = [], members = [], conversations = [], publicProfiles = [];
+  let editingCategoryId = null;
+  const publicProfileUnsubs = new Map();
   let conversationReadError = "";
   let activeConversationId = null;
   let activeConversationMessages = [];
@@ -134,6 +148,9 @@ export async function initMediaHubAdmin() {
     const categorySnap = await readCollection("categories");
     const commentSnap = await readCollection("comments");
     const memberSnap = await readCollection("users");
+    let publicProfileSnap = null;
+    try { publicProfileSnap = await readCollection("publicProfiles"); }
+    catch (profileError) { console.warn("Public username projection is not yet readable by this CMS; falling back to member profiles.", profileError); }
     let conversationSnap = null;
     conversationReadError = "";
     try {
@@ -148,11 +165,27 @@ export async function initMediaHubAdmin() {
     try { settingsSnap = await getDoc(doc(db, "settings", "homepage")); }
     catch (error) { error.message = `Could not read settings/homepage in the Media Hub backend: ${error.message}`; throw error; }
 
-    media = mediaSnap.docs.map(d => ({ id: d.id, ...d.data() }))
-      .sort((a,b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+    // One-time compatibility migration: resources created before audience
+    // controls existed keep their previous public visibility by default.
+    // Explicit values are never overwritten.
+    const validVisibility = new Set(["public", "members", "admin"]);
+    const legacyVisibilityDocs = mediaSnap.docs.filter(d => !validVisibility.has(d.data().visibility));
+    for (let offset = 0; offset < legacyVisibilityDocs.length; offset += 400) {
+      const batch = writeBatch(db);
+      legacyVisibilityDocs.slice(offset, offset + 400).forEach(d => {
+        batch.update(d.ref, { visibility: "public" });
+      });
+      await batch.commit();
+    }
+    media = mediaSnap.docs.map(d => ({
+      id: d.id,
+      ...d.data(),
+      visibility: validVisibility.has(d.data().visibility) ? d.data().visibility : "public"
+    })).sort((a,b) => (Number(a.order) || 0) - (Number(b.order) || 0));
     categories = categorySnap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b) => (Number(a.order) || 0) - (Number(b.order) || 0));
     comments = commentSnap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
-    members = memberSnap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b) => String(a.displayName || "").localeCompare(String(b.displayName || "")));
+    members = memberSnap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b) => String(a.username || a.displayName || "").localeCompare(String(b.username || b.displayName || "")));
+    publicProfiles = (publicProfileSnap?.docs || []).map(d => ({ id: d.id, ...d.data() }));
     conversations = (conversationSnap?.docs || []).map(d => ({ id: d.id, ...d.data() }))
       .sort((a,b) => (b.updatedAt?.seconds || b.createdAt?.seconds || 0) - (a.updatedAt?.seconds || a.createdAt?.seconds || 0));
     if (settingsSnap.exists()) {
@@ -164,8 +197,19 @@ export async function initMediaHubAdmin() {
       }
     } else sections = DEFAULT_SECTIONS.map(section => ({ ...section }));
 
-    fillForms(); renderAll(); loaded = true;
-    setStatus(`Connected · ${media.length} media · ${categories.length} categories · ${comments.length} comments · ${conversations.length} conversations${conversationReadError ? " · Conversation rules needed" : ""}`, conversationReadError ? "warn" : "good");
+    fillForms(); renderAll(); watchPublicAuthorProfiles(); loaded = true;
+    try {
+      const registryState = await getDoc(doc(db, "settings", "usernameRegistry"));
+      if (registryState.exists() && registryState.data().status === "ready" && registryState.data().version === 2) {
+        const meta = registryState.data();
+        message("mhUsernameRegistryNotice", `Unique username registry is READY · ${Number(meta.processedUsers) || 0} existing profiles processed · ${Number(meta.duplicateAccounts) || 0} legacy duplicate account(s) need a new username. New registrations are protected.`, "good");
+      } else {
+        message("mhUsernameRegistryNotice", "Setup required: publish the updated Firestore Rules, then click Initialize / repair unique usernames. New registrations and username changes remain blocked until this completes.", "warn");
+      }
+    } catch (registryError) {
+      message("mhUsernameRegistryNotice", `Cannot read username registry status. Publish the updated Firestore Rules first. ${registryError.message || ""}`, "warn");
+    }
+    setStatus(`Connected · ${media.length} media · ${categories.length} categories · ${comments.length} comments · ${conversations.length} conversations${legacyVisibilityDocs.length ? ` · ${legacyVisibilityDocs.length} older resources set to Public (previous behavior preserved)` : ""}${conversationReadError ? " · Conversation rules needed" : ""}`, conversationReadError ? "warn" : "good");
   }
   function fillForms() {
     $("mhSiteTitle").value = settings.siteTitle || "CyberAlfa Media Hub";
@@ -189,19 +233,92 @@ export async function initMediaHubAdmin() {
     $("mhMediaTable").innerHTML = filtered.map(item => {
       const category = categories.find(c => c.id === item.categoryId)?.name || "General";
       const statusClass = item.status === "published" ? "" : item.status === "hidden" ? "bad" : "warn";
-      return `<tr><td><strong>${escapeHTML(item.title || "Untitled")}</strong><br><small>${escapeHTML((item.description || "").slice(0,90))}</small></td><td>${escapeHTML(item.kind || "resource")}</td><td>${escapeHTML(category)}</td><td><span class="mh-status-pill ${statusClass}">${escapeHTML(item.status || "draft")}</span></td><td>${item.featured ? "Yes" : "No"}</td><td>${Number(item.viewCount) || 0}</td><td>${Number(item.likeCount) || 0}</td><td>${Number(item.dislikeCount) || 0}</td><td><div class="mh-row-actions"><button class="btn" data-mh-edit="${escapeHTML(item.id)}" type="button">Edit</button><button class="btn" data-mh-toggle-publish="${escapeHTML(item.id)}" type="button">${item.status === "published" ? "Unpublish" : "Publish"}</button><button class="btn danger" data-mh-delete-media="${escapeHTML(item.id)}" type="button">Delete</button></div></td></tr>`;
-    }).join("") || `<tr><td colspan="9">No media records match this filter.</td></tr>`;
+      const visibility = item.visibility || "public";
+      const audienceLabel = visibility === "admin" ? "Admin only" : visibility === "members" ? "Members" : "Public";
+      return `<tr><td><strong>${escapeHTML(item.title || "Untitled")}</strong><br><small>${escapeHTML((item.description || "").slice(0,90))}</small></td><td>${escapeHTML(item.kind || "resource")}</td><td>${escapeHTML(category)}</td><td>${escapeHTML(audienceLabel)}</td><td><span class="mh-status-pill ${statusClass}">${escapeHTML(item.status || "draft")}</span></td><td>${item.featured ? "Yes" : "No"}</td><td>${Number(item.viewCount) || 0}</td><td>${Number(item.likeCount) || 0}</td><td>${Number(item.dislikeCount) || 0}</td><td><div class="mh-row-actions"><button class="btn" data-mh-edit="${escapeHTML(item.id)}" type="button">Edit</button><button class="btn" data-mh-toggle-publish="${escapeHTML(item.id)}" type="button">${item.status === "published" ? "Unpublish" : "Publish"}</button><button class="btn danger" data-mh-delete-media="${escapeHTML(item.id)}" type="button">Delete</button></div></td></tr>`;
+    }).join("") || `<tr><td colspan="10">No media records match this filter.</td></tr>`;
   }
   function renderCategories() {
-    const options = categories.map(c => `<option value="${escapeHTML(c.id)}">${escapeHTML(c.name)}</option>`).join("");
+    const options = categories.map(c => `<option value="${escapeHTML(c.id)}">${escapeHTML(c.name)}${c.active === false ? " · Inactive" : ""}</option>`).join("");
     $("mhMediaCategory").innerHTML = options || `<option value="general">General</option>`;
-    $("mhCategoryTable").innerHTML = categories.map(c => `<tr><td><strong>${escapeHTML(c.name)}</strong><br><small>${escapeHTML(c.id)}</small></td><td><span class="mh-status-pill ${c.active === false ? "warn" : ""}">${c.active === false ? "Inactive" : "Active"}</span></td><td><div class="mh-row-actions"><button class="btn" data-mh-toggle-category="${escapeHTML(c.id)}" type="button">${c.active === false ? "Enable" : "Disable"}</button><button class="btn danger" data-mh-delete-category="${escapeHTML(c.id)}" type="button">Delete</button></div></td></tr>`).join("") || `<tr><td colspan="3">No categories yet.</td></tr>`;
+    $("mhCategoryTable").innerHTML = categories.map(c => {
+      const editing = editingCategoryId === c.id;
+      const nameCell = editing
+        ? `<input class="mh-category-edit-input" data-mh-category-name="${escapeHTML(c.id)}" type="text" maxlength="60" required autocomplete="off" aria-label="New name for ${escapeHTML(c.name)}" value="${escapeHTML(c.name)}" style="width:min(100%,360px);min-width:160px;box-sizing:border-box;padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel2);color:var(--text);font:inherit;outline:none"><small>Category ID stays unchanged, so existing resources keep their assignment.</small>`
+        : `<strong>${escapeHTML(c.name)}</strong><br><small>${escapeHTML(c.id)}</small>`;
+      const actions = editing
+        ? `<button class="btn primary" data-mh-save-category="${escapeHTML(c.id)}" type="button">Save name</button><button class="btn" data-mh-cancel-category="${escapeHTML(c.id)}" type="button">Cancel</button>`
+        : `<button class="btn" data-mh-edit-category="${escapeHTML(c.id)}" type="button">Edit</button><button class="btn" data-mh-toggle-category="${escapeHTML(c.id)}" type="button">${c.active === false ? "Enable" : "Disable"}</button><button class="btn danger" data-mh-delete-category="${escapeHTML(c.id)}" type="button">Delete</button>`;
+      return `<tr><td>${nameCell}</td><td><span class="mh-status-pill ${c.active === false ? "warn" : ""}">${c.active === false ? "Inactive" : "Active"}</span></td><td><div class="mh-row-actions">${actions}</div></td></tr>`;
+    }).join("") || `<tr><td colspan="3">No categories yet.</td></tr>`;
+  }
+  function getCategoryNameInput(categoryId) {
+    return Array.from($("mhCategoryTable").querySelectorAll("[data-mh-category-name]"))
+      .find(input => input.dataset.mhCategoryName === categoryId) || null;
+  }
+  async function saveCategoryName(categoryId) {
+    const category = categories.find(item => item.id === categoryId);
+    const input = getCategoryNameInput(categoryId);
+    if (!category || !input) return;
+    const name = input.value.trim().replace(/\s+/g, " ");
+    if (!name || name.length > 60) {
+      message("mhCategoryMessage", "Enter a category name between 1 and 60 characters.", "bad");
+      input.focus();
+      return;
+    }
+    const normalized = name.toLocaleLowerCase();
+    const duplicate = categories.find(item => item.id !== categoryId && String(item.name || "").trim().toLocaleLowerCase() === normalized);
+    if (duplicate) {
+      message("mhCategoryMessage", `A category named “${duplicate.name}” already exists. Choose a different name.`, "bad");
+      input.focus();
+      return;
+    }
+    if (name === category.name) {
+      editingCategoryId = null;
+      renderCategories();
+      message("mhCategoryMessage", "No category changes were needed.", "good");
+      return;
+    }
+    try {
+      await updateDoc(doc(db, "categories", categoryId), { name, updatedAt: serverTimestamp() });
+      category.name = name;
+      editingCategoryId = null;
+      renderCategories();
+      renderMedia();
+      message("mhCategoryMessage", `Category renamed to “${name}”. Existing media assignments were preserved.`, "good");
+    } catch (error) {
+      message("mhCategoryMessage", `Category rename failed: ${error.message}`, "bad");
+    }
+  }
+  function memberUsername(uid, fallback = "Member") {
+    const publicProfile = publicProfiles.find(item => item.id === uid);
+    const member = members.find(item => item.id === uid);
+    return publicProfile?.username || member?.username || member?.usernameKey || fallback || "Member";
+  }
+  function watchPublicAuthorProfiles() {
+    const uids = new Set([
+      ...comments.map(item => item.uid),
+      ...conversations.map(item => item.uid)
+    ].filter(uid => uid && uid !== ADMIN_UID));
+    for (const uid of uids) {
+      if (publicProfileUnsubs.has(uid)) continue;
+      const unsubscribe = onSnapshot(doc(db, "publicProfiles", uid), snapshot => {
+        const currentIndex = publicProfiles.findIndex(item => item.id === uid);
+        const next = snapshot.exists() ? { id: uid, ...snapshot.data() } : null;
+        if (currentIndex >= 0) publicProfiles.splice(currentIndex, 1);
+        if (next) publicProfiles.push(next);
+        renderComments();
+        renderConversations();
+        renderConversationDetail();
+      }, error => console.warn("A member username could not be refreshed in AdminMedia:", error));
+      publicProfileUnsubs.set(uid, unsubscribe);
+    }
   }
   function renderComments() {
     $("mhCommentsTable").innerHTML = comments.map(c => {
       const resource = media.find(m => m.id === c.mediaId)?.title || c.mediaId || "Deleted resource";
       const statusClass = c.status === "visible" ? "" : "warn";
-      return `<tr><td>${escapeHTML((c.text || "").slice(0,250))}</td><td>${escapeHTML(c.displayName || "Member")}<br><small>${escapeHTML(c.uid || "").slice(0,15)}</small></td><td>${escapeHTML(resource)}</td><td><span class="mh-status-pill ${statusClass}">${escapeHTML(c.status || "unknown")}</span></td><td><div class="mh-row-actions"><button class="btn" data-mh-toggle-comment="${escapeHTML(c.id)}" type="button">${c.status === "visible" ? "Hide" : "Restore"}</button><button class="btn danger" data-mh-delete-comment="${escapeHTML(c.id)}" type="button">Delete</button></div></td></tr>`;
+      return `<tr><td>${escapeHTML((c.text || "").slice(0,250))}</td><td>@${escapeHTML(memberUsername(c.uid, c.displayName))}<br><small>${escapeHTML(c.uid || "").slice(0,15)}</small></td><td>${escapeHTML(resource)}</td><td><span class="mh-status-pill ${statusClass}">${escapeHTML(c.status || "unknown")}</span></td><td><div class="mh-row-actions"><button class="btn" data-mh-toggle-comment="${escapeHTML(c.id)}" type="button">${c.status === "visible" ? "Hide" : "Restore"}</button><button class="btn danger" data-mh-delete-comment="${escapeHTML(c.id)}" type="button">Delete</button></div></td></tr>`;
     }).join("") || `<tr><td colspan="5">No comments have been submitted.</td></tr>`;
   }
   function formatConversationText(value) {
@@ -229,6 +346,7 @@ export async function initMediaHubAdmin() {
         conversations = snapshot.docs.map(d => ({ id: d.id, ...d.data() }))
           .sort((a,b) => (b.updatedAt?.seconds || b.createdAt?.seconds || 0) - (a.updatedAt?.seconds || a.createdAt?.seconds || 0));
         conversationReadError = "";
+        watchPublicAuthorProfiles();
         renderConversations();
         setStatus(`Connected · ${media.length} media · ${categories.length} categories · ${comments.length} comments · ${conversations.length} conversations`, "good");
       },
@@ -258,7 +376,7 @@ export async function initMediaHubAdmin() {
     const search = ($("mhConversationSearch").value || "").trim().toLowerCase();
     const statusFilter = $("mhConversationStatusFilter").value;
     const filtered = conversations.filter(item => {
-      const searchable = `${item.subject || ""} ${item.displayName || ""} ${item.initialMessage || ""} ${item.uid || ""}`.toLowerCase();
+      const searchable = `${item.subject || ""} ${memberUsername(item.uid, item.displayName)} ${item.initialMessage || ""} ${item.uid || ""}`.toLowerCase();
       return (!search || searchable.includes(search)) && (statusFilter === "all" || item.status === statusFilter);
     });
     $("mhConversationCount").textContent = `${conversations.length} total · ${conversations.filter(item => item.status === "open").length} open`;
@@ -267,7 +385,7 @@ export async function initMediaHubAdmin() {
       const statusClass = status === "answered" ? "" : status === "closed" ? "bad" : "warn";
       return `<tr>
         <td><strong>${escapeHTML(item.subject || "Learning resource request")}</strong><br><small>${escapeHTML((item.initialMessage || "").slice(0,120))}${(item.initialMessage || "").length > 120 ? "…" : ""}</small></td>
-        <td>${escapeHTML(item.displayName || "Member")}<br><small>${escapeHTML((item.uid || "").slice(0,14))}</small></td>
+        <td>@${escapeHTML(memberUsername(item.uid, item.displayName))}<br><small>${escapeHTML((item.uid || "").slice(0,14))}</small></td>
         <td><span class="mh-status-pill ${statusClass}">${escapeHTML(status)}</span></td>
         <td>${Number(item.likeCount) || 0}</td><td>${Number(item.dislikeCount) || 0}</td>
         <td><small>${escapeHTML(conversationDateLabel(item.updatedAt || item.createdAt))}</small></td>
@@ -287,9 +405,9 @@ export async function initMediaHubAdmin() {
     const status = ["open", "answered", "closed", "deleting"].includes(item.status) ? item.status : "open";
     const isDeleting = status === "deleting";
     $("mhConversationDetailTitle").textContent = item.subject || "Learning resource request";
-    $("mhConversationDetailMeta").textContent = `${item.displayName || "Member"} · ${item.uid || ""} · ${status.toUpperCase()} · ${conversationDateLabel(item.createdAt)}`;
-    const initial = `<article class="mh-conversation-message member"><div class="mh-conversation-message-meta"><strong>${escapeHTML(item.displayName || "Member")}</strong><span>Original request · ${escapeHTML(conversationDateLabel(item.createdAt))}</span></div><p>${formatConversationText(item.initialMessage || "")}</p></article>`;
-    const replies = activeConversationMessages.map(msg => `<article class="mh-conversation-message ${msg.role === "admin" ? "admin" : "member"}"><div class="mh-conversation-message-meta"><strong>${escapeHTML(msg.role === "admin" ? "CyberAlfa Admin" : (msg.displayName || item.displayName || "Member"))}</strong><span>${escapeHTML(conversationDateLabel(msg.createdAt))}</span></div><p>${formatConversationText(msg.text || "")}</p></article>`).join("");
+    $("mhConversationDetailMeta").textContent = `@${memberUsername(item.uid, item.displayName)} · ${item.uid || ""} · ${status.toUpperCase()} · ${conversationDateLabel(item.createdAt)}`;
+    const initial = `<article class="mh-conversation-message member"><div class="mh-conversation-message-meta"><strong>@${escapeHTML(memberUsername(item.uid, item.displayName))}</strong><span>Original request · ${escapeHTML(conversationDateLabel(item.createdAt))}</span></div><p>${formatConversationText(item.initialMessage || "")}</p></article>`;
+    const replies = activeConversationMessages.map(msg => `<article class="mh-conversation-message ${msg.role === "admin" ? "admin" : "member"}"><div class="mh-conversation-message-meta"><strong>${escapeHTML(msg.role === "admin" ? "CyberAlfa Admin" : (msg.uid ? `@${memberUsername(msg.uid, msg.displayName || item.displayName)}` : `@${memberUsername(item.uid, msg.displayName || item.displayName)}`))}</strong><span>${escapeHTML(conversationDateLabel(msg.createdAt))}</span></div><p>${formatConversationText(msg.text || "")}</p></article>`).join("");
     $("mhConversationMessages").innerHTML = initial + replies || initial;
     $("mhConversationClose").textContent = status === "closed" ? "Reopen request" : "Close request";
     $("mhConversationClose").dataset.mhConversationStatus = status === "closed" ? "open" : "closed";
@@ -416,11 +534,124 @@ export async function initMediaHubAdmin() {
     }
   }
 
+  async function initializeUsernameRegistry() {
+    const button = $("mhSyncUsernameRegistry");
+    if (!button || !hubUser || hubUser.uid !== ADMIN_UID) {
+      message("mhUsernameRegistryNotice", "Only the fixed verified Media Hub Admin can initialize username protection.", "bad");
+      return;
+    }
+    if (!confirm("Initialize the unique username registry from existing Media Hub member profiles? This is a one-time migration. For duplicate legacy names, an existing claim owner is retained; otherwise the oldest account keeps the name and the other account(s) must choose a new username. No comments, messages, or media will be deleted.")) return;
+
+    button.disabled = true;
+    button.textContent = "Building unique username registry…";
+    message("mhUsernameRegistryNotice", "Reading existing member profiles and username claims…", "warn");
+    try {
+      const [memberSnap, claimSnap] = await Promise.all([
+        getDocs(collection(db, "users")),
+        getDocs(collection(db, "usernames"))
+      ]);
+      const allMembers = memberSnap.docs
+        .filter(docSnap => docSnap.id !== ADMIN_UID)
+        .map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
+      const claimMap = new Map(claimSnap.docs.map(docSnap => [docSnap.id, docSnap.data()]));
+      const grouped = new Map();
+      let invalidProfiles = 0;
+      for (const member of allMembers) {
+        const raw = member.usernameKey || member.username || member.displayName || "";
+        const key = normalizeMemberUsername(raw);
+        if (!validMemberUsername(key)) { invalidProfiles++; continue; }
+        if (!grouped.has(key)) grouped.set(key, []);
+        grouped.get(key).push(member);
+      }
+
+      let duplicateGroups = 0, duplicateAccounts = 0, externalClaimConflicts = 0;
+      const candidates = [];
+      for (const [key, group] of grouped.entries()) {
+        const existingClaim = claimMap.get(key);
+        let winner = null;
+        if (existingClaim) {
+          winner = group.find(member => member.id === existingClaim.uid) || null;
+          if (!winner) { externalClaimConflicts += group.length; continue; }
+        } else {
+          group.sort((a, b) => createdAtMillis(a.createdAt) - createdAtMillis(b.createdAt) || a.id.localeCompare(b.id));
+          winner = group[0];
+        }
+        if (group.length > 1) {
+          duplicateGroups++;
+          duplicateAccounts += group.length - 1;
+        }
+        if (winner) candidates.push({ key, member: winner });
+      }
+
+      let processed = 0, createdClaims = 0, changedDuringMigration = 0, occupiedDuringMigration = 0;
+      for (const candidate of candidates) {
+        const { key, member } = candidate;
+        const profileRef = doc(db, "users", member.id);
+        const claimRef = doc(db, "usernames", key);
+        const publicProfileRef = doc(db, "publicProfiles", member.id);
+        const result = await runTransaction(db, async transaction => {
+          const [profileSnapshot, claimSnapshot] = await Promise.all([
+            transaction.get(profileRef),
+            transaction.get(claimRef)
+          ]);
+          if (!profileSnapshot.exists()) return "missing";
+          const current = profileSnapshot.data();
+          const currentKey = normalizeMemberUsername(current.usernameKey || current.username || current.displayName || "");
+          if (currentKey !== key) return "changed";
+          if (claimSnapshot.exists() && claimSnapshot.data().uid !== member.id) return "occupied";
+          const stamp = serverTimestamp();
+          if (!claimSnapshot.exists()) {
+            transaction.set(claimRef, { uid: member.id, usernameKey: key, createdAt: stamp });
+          }
+          if (current.uid !== member.id || !current.status || current.username !== key || current.usernameKey !== key || current.displayName !== key) {
+            transaction.update(profileRef, { uid: member.id, status: current.status || "active", username: key, usernameKey: key, displayName: key, updatedAt: stamp });
+          }
+          transaction.set(publicProfileRef, { uid: member.id, username: key, usernameKey: key, updatedAt: stamp });
+          return claimSnapshot.exists() ? "refreshed" : "created";
+        });
+        if (result === "created") { processed++; createdClaims++; }
+        else if (result === "refreshed") processed++;
+        else if (result === "changed" || result === "missing") changedDuringMigration++;
+        else if (result === "occupied") occupiedDuringMigration++;
+      }
+
+      const markerRef = doc(db, "settings", "usernameRegistry");
+      const unresolved = externalClaimConflicts + changedDuringMigration + occupiedDuringMigration;
+      await setDoc(markerRef, {
+        status: unresolved ? "needs_attention" : "ready",
+        version: 2,
+        processedUsers: processed,
+        duplicateGroups,
+        duplicateAccounts,
+        invalidProfiles,
+        externalClaimConflicts,
+        changedDuringMigration,
+        occupiedDuringMigration,
+        completedBy: hubUser.uid,
+        completedAt: serverTimestamp()
+      });
+      const readinessMessage = unresolved
+        ? `NOT READY · ${processed} profile(s) indexed, but ${unresolved} profile/claim conflict(s) need review. Registration and username changes remain locked. Correct the listed conflict and run the repair again.`
+        : `READY · ${processed} existing profile(s) indexed · ${createdClaims} new claims created · ${duplicateGroups} duplicate legacy username group(s), ${duplicateAccounts} other account(s) must choose a new name · ${invalidProfiles} profile(s) need a username selected in Account Settings. New registration and renaming are now enabled.`;
+      message("mhUsernameRegistryNotice", readinessMessage, unresolved ? "bad" : "good");
+      await loadAll();
+      setStatus(unresolved
+        ? `Username registry needs attention · ${unresolved} unresolved conflict(s).`
+        : `Unique usernames initialized · ${processed} profiles indexed · ${duplicateAccounts} duplicate legacy account(s) need a new username.`, unresolved ? "bad" : (duplicateAccounts || invalidProfiles ? "warn" : "good"));
+    } catch (error) {
+      console.error("Unique username registry initialization failed:", error);
+      message("mhUsernameRegistryNotice", `Initialization failed. Check that the updated Firestore Rules are published, then retry. ${error.message || ""}`, "bad");
+    } finally {
+      button.disabled = false;
+      button.textContent = "Initialize / repair unique usernames";
+    }
+  }
+
   function renderMembers() {
     $("mhMembersTable").innerHTML = members.map(m => {
       const status = m.status || "active";
       const statusClass = status === "active" ? "" : "warn";
-      return `<tr><td><strong>${escapeHTML(m.displayName || "Member")}</strong><br><small>${escapeHTML(dateLabel(m.createdAt))}</small></td><td>${escapeHTML(m.email || "")}</td><td><small>${escapeHTML(m.id)}</small></td><td><span class="mh-status-pill ${statusClass}">${escapeHTML(status)}</span></td><td><button class="btn" data-mh-toggle-member="${escapeHTML(m.id)}" type="button" ${m.id === ADMIN_UID ? "disabled" : ""}>${m.id === ADMIN_UID ? "Admin account" : status === "suspended" ? "Restore comments" : "Suspend comments"}</button></td></tr>`;
+      return `<tr><td><strong>@${escapeHTML(m.username || m.usernameKey || m.displayName || "Member")}</strong><br><small>${escapeHTML(dateLabel(m.createdAt))}</small></td><td>${escapeHTML(m.email || "")}</td><td><small>${escapeHTML(m.id)}</small></td><td><span class="mh-status-pill ${statusClass}">${escapeHTML(status)}</span></td><td><button class="btn" data-mh-toggle-member="${escapeHTML(m.id)}" type="button" ${m.id === ADMIN_UID ? "disabled" : ""}>${m.id === ADMIN_UID ? "Admin account" : status === "suspended" ? "Restore comments" : "Suspend comments"}</button></td></tr>`;
     }).join("") || `<tr><td colspan="5">No member profiles yet.</td></tr>`;
   }
   function renderSections() {
@@ -432,7 +663,7 @@ export async function initMediaHubAdmin() {
   function renderAll() { renderStats(); renderMedia(); renderCategories(); renderComments(); renderConversations(); renderMembers(); renderSections(); }
   function resetMediaForm() {
     $("mhMediaForm").reset(); $("mhMediaId").value = ""; $("mhMediaOrder").value = "100";
-    $("mhMediaStatus").value = "draft";
+    $("mhMediaStatus").value = "draft"; $("mhMediaVisibility").value = "public";
     $("mhMediaFormTitle").textContent = "Add a media resource"; $("mhSaveMedia").textContent = "Save resource";
     message("mhMediaMessage", "");
   }
@@ -440,6 +671,7 @@ export async function initMediaHubAdmin() {
     const item = media.find(x => x.id === id); if (!item) return;
     $("mhMediaId").value = item.id; $("mhMediaTitle").value = item.title || ""; $("mhMediaKind").value = item.kind || "video";
     $("mhMediaCategory").value = item.categoryId || categories[0]?.id || "general"; $("mhMediaStatus").value = item.status || "draft";
+    $("mhMediaVisibility").value = ["public", "members", "admin"].includes(item.visibility) ? item.visibility : "public";
     $("mhYoutubeUrl").value = item.videoUrl || (item.youtubeId ? `https://www.youtube.com/watch?v=${item.youtubeId}` : (["video", "poc"].includes(item.kind) ? item.resourceUrl || "" : ""));
     $("mhResourceUrl").value = item.resourceUrl || ""; $("mhThumbnailUrl").value = item.thumbnailUrl || "";
     $("mhMediaOrder").value = item.order ?? 100; $("mhMediaFeatured").checked = Boolean(item.featured); $("mhMediaDescription").value = item.description || "";
@@ -472,6 +704,7 @@ export async function initMediaHubAdmin() {
 
     const payload = {
       title, kind, categoryId, description, status: $("mhMediaStatus").value,
+      visibility: $("mhMediaVisibility").value,
       featured: $("mhMediaFeatured").checked, order: Number($("mhMediaOrder").value) || 100,
       youtubeId, videoUrl, resourceUrl, thumbnailUrl,
       updatedAt: serverTimestamp()
@@ -523,10 +756,26 @@ export async function initMediaHubAdmin() {
     } catch (error) { setStatus(`Publishing failed: ${error.message}`, "bad"); }
   }
   async function handleTableAction(event) {
-    const target = event.target.closest("[data-mh-edit],[data-mh-delete-media],[data-mh-toggle-publish],[data-mh-toggle-category],[data-mh-delete-category],[data-mh-toggle-comment],[data-mh-delete-comment],[data-mh-toggle-member]");
+    const target = event.target.closest("[data-mh-edit],[data-mh-delete-media],[data-mh-toggle-publish],[data-mh-edit-category],[data-mh-save-category],[data-mh-cancel-category],[data-mh-toggle-category],[data-mh-delete-category],[data-mh-toggle-comment],[data-mh-delete-comment],[data-mh-toggle-member]");
     if (!target) return;
     try {
-      if (target.dataset.mhEdit) editMedia(target.dataset.mhEdit);
+      if (target.dataset.mhEditCategory) {
+        editingCategoryId = target.dataset.mhEditCategory;
+        renderCategories();
+        getCategoryNameInput(editingCategoryId)?.focus();
+        return;
+      }
+      else if (target.dataset.mhSaveCategory) {
+        await saveCategoryName(target.dataset.mhSaveCategory);
+        return;
+      }
+      else if (target.dataset.mhCancelCategory) {
+        editingCategoryId = null;
+        renderCategories();
+        message("mhCategoryMessage", "Category edit cancelled.", "");
+        return;
+      }
+      else if (target.dataset.mhEdit) editMedia(target.dataset.mhEdit);
       else if (target.dataset.mhDeleteMedia && confirm("Permanently delete this media record?")) {
         await deleteDoc(doc(db, "media", target.dataset.mhDeleteMedia));
       }
@@ -539,7 +788,18 @@ export async function initMediaHubAdmin() {
         const item = categories.find(x => x.id === target.dataset.mhToggleCategory); if (!item) return;
         await updateDoc(doc(db,"categories",item.id), { active: item.active === false, updatedAt: serverTimestamp() });
       }
-      else if (target.dataset.mhDeleteCategory && confirm("Delete this category? Existing media records will remain.")) await deleteDoc(doc(db,"categories",target.dataset.mhDeleteCategory));
+      else if (target.dataset.mhDeleteCategory) {
+        const category = categories.find(item => item.id === target.dataset.mhDeleteCategory);
+        if (!category) return;
+        const assignedCount = media.filter(item => item.categoryId === category.id).length;
+        const detail = assignedCount
+          ? `\n\n${assignedCount} media resource(s) are assigned to this category. They will remain saved, but the deleted category will no longer be available as their category label. Reassign them before deleting if you want to preserve category organization.`
+          : "";
+        if (confirm(`Delete category “${category.name}”? This cannot be undone.${detail}`)) {
+          await deleteDoc(doc(db, "categories", category.id));
+          if (editingCategoryId === category.id) editingCategoryId = null;
+        }
+      }
       else if (target.dataset.mhToggleComment) {
         const item = comments.find(x => x.id === target.dataset.mhToggleComment); if (!item) return;
         await updateDoc(doc(db,"comments",item.id), { status: item.status === "visible" ? "hidden" : "visible", moderatedAt: serverTimestamp(), moderatedBy: hubUser.uid });
@@ -575,12 +835,38 @@ export async function initMediaHubAdmin() {
     $("mhHubSignOut").addEventListener("click",async()=>{await signOut(auth);});
     $("mhDisconnectButton").addEventListener("click",async()=>{await signOut(auth);});
     $("mhRefreshButton").addEventListener("click",()=>loadAll().then(startConversationListListener).catch(error=>setStatus(error.message,"bad")));
+    $("mhSyncUsernameRegistry").addEventListener("click", initializeUsernameRegistry);
     $("mhMediaForm").addEventListener("submit",saveMedia);
     $("mhResetMedia").addEventListener("click",resetMediaForm);
     $("mhSettingsForm").addEventListener("submit",saveSettings);
-    $("mhCategoryForm").addEventListener("submit",async event=>{
-      event.preventDefault();const name=$("mhCategoryName").value.trim();if(!name)return;const id=name.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,60)||`category-${Date.now()}`;
-      try{await setDoc(doc(db,"categories",id),{name,active:true,order:Number($("mhCategoryOrder").value)||100,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});$("mhCategoryForm").reset();message("mhCategoryMessage","Category created.","good");await loadAll();}catch(error){message("mhCategoryMessage",`Category failed: ${error.message}`,"bad");}
+    $("mhCategoryForm").addEventListener("submit", async event => {
+      event.preventDefault();
+      const name = $("mhCategoryName").value.trim().replace(/\s+/g, " ");
+      if (!name) return;
+      const normalized = name.toLocaleLowerCase();
+      const duplicate = categories.find(item => String(item.name || "").trim().toLocaleLowerCase() === normalized);
+      if (duplicate) return message("mhCategoryMessage", `A category named “${duplicate.name}” already exists.`, "bad");
+      const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || `category-${Date.now()}`;
+      if (categories.some(item => item.id === id)) return message("mhCategoryMessage", "This category ID is already in use. Edit the existing category instead of creating a duplicate.", "bad");
+      try {
+        await setDoc(doc(db, "categories", id), { name, active: true, order: Number($("mhCategoryOrder").value) || 100, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+        $("mhCategoryForm").reset();
+        message("mhCategoryMessage", "Category created.", "good");
+        await loadAll();
+      } catch (error) { message("mhCategoryMessage", `Category failed: ${error.message}`, "bad"); }
+    });
+    $("mhCategoryTable").addEventListener("keydown", event => {
+      const input = event.target.closest("[data-mh-category-name]");
+      if (!input) return;
+      if (event.key === "Enter") {
+        event.preventDefault();
+        saveCategoryName(input.dataset.mhCategoryName);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        editingCategoryId = null;
+        renderCategories();
+        message("mhCategoryMessage", "Category edit cancelled.", "");
+      }
     });
     ["mhSearch","mhFilterStatus","mhFilterKind"].forEach(id=>$(id).addEventListener(id==="mhSearch"?"input":"change",renderMedia));
     ["mhMediaTable","mhCategoryTable","mhCommentsTable","mhMembersTable"].forEach(id=>$(id).addEventListener("click",handleTableAction));
