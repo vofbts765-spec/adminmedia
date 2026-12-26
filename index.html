@@ -484,11 +484,17 @@ body[data-theme="light"] #mediaHubPanel .mh-conversation-message-meta strong,bod
           <span class="workspace-card-desc">Control toolkit identity, hero content, theme accents, background media, module visibility, navigation labels and every tool's public descriptions.</span>
           <span class="workspace-card-bottom"><span>NETLIFY · SECURITY LAB</span><span class="workspace-arrow">↗</span></span>
         </button>
+        <button class="workspace-card" type="button" data-select-workspace="celebrationStudio">
+          <span class="workspace-card-top"><span class="workspace-icon">NY</span><span class="workspace-status">GLOBAL CONTROL</span></span>
+          <span class="workspace-card-title">Celebration Studio</span>
+          <span class="workspace-card-desc">Control New Year and future celebration animations independently across all six connected websites.</span>
+          <span class="workspace-card-bottom"><span>EVENTS · SITE-WIDE</span><span class="workspace-arrow">↗</span></span>
+        </button>
       </div>
       <p id="workspaceSearchEmpty" class="empty hidden">No connected website matches that search.</p>
       <div class="workspace-picker-foot">
         <span>Each workspace opens only its connected controls. ALFA Chat keeps its own Owner verification and backend permission checks.</span>
-        <span class="workspace-count">6 WORKSPACES CONFIGURED</span>
+        <span class="workspace-count">6 WEBSITES · 1 CELEBRATION STUDIO</span>
       </div>
     </section>
 
@@ -510,6 +516,7 @@ body[data-theme="light"] #mediaHubPanel .mh-conversation-message-meta strong,bod
         <button class="navbtn" data-panel="media" data-workspaces="cyberalfa,alfaVision,webPaths">Media & Design<small>URLs and theme colors</small></button>
         <button class="navbtn" data-panel="mediaHub" data-workspaces="mediaHub">Media Hub<small>Videos, photos and learning</small></button>
         <button class="navbtn" data-panel="cyberToolkit" data-workspaces="cyberToolkit">Cyber Toolkit<small>Brand, content, design and modules</small></button>
+        <button class="navbtn" data-panel="celebration" data-workspaces="celebrationStudio">Celebration Studio<small>Events and per-site ON/OFF</small></button>
         <button class="navbtn" data-panel="alfachatAdmin" data-workspaces="alfaChat">ALFA Chat<small>Reports, users, groups and controls</small></button>
         <button class="navbtn" data-panel="cv" data-workspaces="cyberalfa">CV Builder<small>Build and publish your CV</small></button>
         <button class="navbtn" data-panel="history" data-workspaces="cyberalfa,alfaVision,webPaths">Version History<small>Restore a published version</small></button>
@@ -1249,6 +1256,41 @@ body[data-theme="light"] #mediaHubPanel .mh-conversation-message-meta strong,bod
         </div>
         <div id="historyPanel" class="panel hidden"><div class="panel-head"><div><h2>Version history</h2><p>Each successful Publish creates a restore point. Restoring loads that version into the editor; publish it again to make it live.</p></div><button id="refreshHistoryButton" class="btn">Refresh</button></div><div id="historyList"><div class="empty">Sign in and refresh to load version history.</div></div></div>
 
+
+        <div id="celebrationPanel" class="panel hidden">
+          <div class="panel-head"><div><h2>Celebration Studio</h2><p>Publish one reusable celebration animation to selected websites. Each site can be controlled separately, or all six can be enabled together.</p></div><span id="celebrationSaveStatus" class="status">Not published</span></div>
+          <div class="card">
+            <h3>Website controls</h3>
+            <p class="hint">Turn on Global Enable to show the celebration on every connected website. Otherwise, use each website switch independently.</p>
+            <div class="grid">
+              <div class="field full"><label><input type="checkbox" data-bind="celebration.enabledAll"> Enable on all six websites</label></div>
+              <div class="field"><label><input type="checkbox" data-bind="celebration.sites.cyberalfa"> CyberALFA Portfolio</label></div>
+              <div class="field"><label><input type="checkbox" data-bind="celebration.sites.alfaVision"> ALFA Vision</label></div>
+              <div class="field"><label><input type="checkbox" data-bind="celebration.sites.webPaths"> Web Paths</label></div>
+              <div class="field"><label><input type="checkbox" data-bind="celebration.sites.mediaHub"> Public Media Hub</label></div>
+              <div class="field"><label><input type="checkbox" data-bind="celebration.sites.alfaChat"> ALFA Chat</label></div>
+              <div class="field"><label><input type="checkbox" data-bind="celebration.sites.cyberToolkit"> Cyber Toolkit</label></div>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Animation content</h3>
+            <div class="grid">
+              <div class="field"><label>Year / main number</label><input data-bind="celebration.year" maxlength="8"></div>
+              <div class="field"><label>Top line</label><input data-bind="celebration.eyebrow" maxlength="48"></div>
+              <div class="field full"><label>Main celebration title</label><input data-bind="celebration.title" maxlength="48"></div>
+              <div class="field"><label>Tagline 1</label><input data-bind="celebration.taglineOne" maxlength="90"></div>
+              <div class="field"><label>Tagline 2</label><input data-bind="celebration.taglineTwo" maxlength="90"></div>
+              <div class="field"><label>Duration (5–15 seconds)</label><input type="number" min="5" max="15" data-bind="celebration.duration"></div>
+              <div class="field"><label><input type="checkbox" data-bind="celebration.fireworks"> Enable fireworks</label></div>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Preview and publish</h3>
+            <p class="hint">Preview plays the current editor settings on this admin page only. It does not publish or change any website.</p>
+            <p class="notice warn">The celebration automatically fades out. Visitors can use the website normally afterward. No sound is played.</p>
+          </div>
+        </div>
+
         <div id="alfachatAdminPanel" class="panel hidden">
           <div class="panel-head"><div><h2>ALFA Chat control center</h2><p>Existing ALFA Chat administration, connected inside the central CyberALFA CMS.</p></div></div>
           <p class="alfachat-workspace-note"><strong>Separate project authorization:</strong> sign in here with the verified ALFA Chat Owner or an authorized Moderator account. The main CMS login does not grant ALFA Chat permissions. Every action is still checked by ALFA Chat's Realtime Database rules.</p>
@@ -1283,5 +1325,6 @@ body[data-theme="light"] #mediaHubPanel .mh-conversation-message-meta strong,bod
   </script>
   <script type="module" src="cms-v2-admin.js"></script>
   <script type="module" src="cyberplatform-admin.js"></script>
+  <script src="./celebration-runtime.js" defer></script>
 </body>
 </html>
