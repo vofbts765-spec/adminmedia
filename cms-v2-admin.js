@@ -67,6 +67,10 @@ const WORKSPACES = Object.freeze({
     id: 'cyberToolkit', name: 'Cyber Toolkit', url: 'https://cytoolkit.netlify.app/',
     previewUrl: 'https://cytoolkit.netlify.app/?cmsPreview=1',
     defaultPanel: 'cyberToolkit', panels: ['cyberToolkit']
+  },
+  celebrationStudio: {
+    id: 'celebrationStudio', name: 'Celebration Studio', url: '#celebrationStudio',
+    previewUrl: null, defaultPanel: 'celebration', panels: ['celebration']
   }
 });
 const WORKSPACE_PUBLISH_KEYS = Object.freeze({
@@ -231,8 +235,11 @@ function cleanVisibleMessage(value) {
 }
 
 function setStatus(message, kind = '') {
-  saveStatus.textContent = cleanVisibleMessage(message);
+  const visible = cleanVisibleMessage(message);
+  saveStatus.textContent = visible;
   saveStatus.className = `status ${kind}`.trim();
+  const celebrationStatus = $('#celebrationSaveStatus');
+  if (celebrationStatus) { celebrationStatus.textContent = visible; celebrationStatus.className = `status ${kind}`.trim(); }
 }
 
 function deepGet(object, path) {
@@ -267,6 +274,7 @@ function mergeContentWithDefaults(savedContent) {
 
   const saved = savedContent && typeof savedContent === 'object' ? savedContent : {};
   const merged = merge(defaults, saved);
+  merged.celebration = merge({ enabledAll:false, sites:{ cyberalfa:false, alfaVision:false, webPaths:false, mediaHub:false, alfaChat:false, cyberToolkit:false }, year:'2027', eyebrow:'CYBERALFA CELEBRATES', title:'HAPPY NEW YEAR', taglineOne:'A New Year. New Possibilities.', taglineTwo:'New Discoveries. New Horizons.', duration:8, fireworks:true }, merged.celebration || {});
   const savedDesign = saved.design && typeof saved.design === 'object' ? saved.design : {};
   const legacyKeys = ['bg', 'panel', 'line', 'text', 'muted', 'green', 'green2'];
 
@@ -387,7 +395,9 @@ function selectWorkspace(id) {
   $('#switchWorkspaceButton')?.classList.remove('hidden');
   $('#activeWorkspaceName').textContent = workspace.name;
   const urlLink = $('#activeWorkspaceUrl');
-  if (id === 'alfaChat') {
+  if (id === 'celebrationStudio') {
+    urlLink.hidden = true; urlLink.removeAttribute('href'); urlLink.removeAttribute('target');
+  } else if (id === 'alfaChat') {
     // ALFA Chat is managed inside this CMS index; there is no second admin HTML page.
     urlLink.hidden = true;
     urlLink.removeAttribute('href');
@@ -936,6 +946,18 @@ async function saveDraft() {
 
 async function publish() {
   if (!activeWorkspace || activeWorkspace === 'mediaHub') throw new Error('Select a connected website before publishing.');
+  if (activeWorkspace === 'celebrationStudio') {
+    const { doc, getDoc, setDoc, serverTimestamp, collection: makeCollection, addDoc } = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js');
+    const publishedRef = doc(db, 'sites', 'cyberalfa', 'content', 'published');
+    const publishedSnapshot = await getDoc(publishedRef);
+    const existing = publishedSnapshot.exists() ? (publishedSnapshot.data().content || {}) : {};
+    const celebration = JSON.parse(JSON.stringify(content.celebration || {}));
+    const publishedContent = { ...existing, celebration };
+    const stamp = serverTimestamp();
+    await setDoc(publishedRef, { content: publishedContent, updatedAt: stamp, updatedBy: currentUser.uid, schemaVersion: 2 });
+    try { await addDoc(makeCollection(db, 'sites', 'cyberalfa', 'versions'), { content: JSON.parse(JSON.stringify(publishedContent)), workspace: 'celebrationStudio', workspaceName: 'Celebration Studio', createdAt: stamp, createdBy: currentUser.uid, schemaVersion: 2 }); } catch (error) { console.warn('Celebration settings published; history snapshot could not be saved.', error); }
+    dirty = false; setStatus('Celebration settings published to the selected websites.', 'good'); return;
+  }
   validateContent();
   const { doc, getDoc, setDoc, serverTimestamp, collection: makeCollection, addDoc } = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js');
   const fullPayload = getPayload();
@@ -1096,7 +1118,9 @@ function updateHeaderActions() {
   const switchButton = $('#switchWorkspaceButton');
   if (saveButton) { saveButton.textContent = 'Save Draft'; saveButton.hidden = isMediaHub || isStandaloneAdmin || !workspace; }
   if (publishButton) { publishButton.textContent = 'Publish'; publishButton.hidden = isMediaHub || isStandaloneAdmin || !workspace; }
-  if (previewButton) previewButton.hidden = isMediaHub || isStandaloneAdmin || !workspace?.previewUrl;
+  if (previewButton) previewButton.hidden = isMediaHub || isStandaloneAdmin || (!workspace?.previewUrl && activeWorkspace !== 'celebrationStudio');
+  if (previewButton && activeWorkspace === 'celebrationStudio') previewButton.textContent = 'Preview Animation';
+  else if (previewButton) previewButton.textContent = 'Preview';
   if (switchButton) switchButton.classList.toggle('hidden', !workspace);
 }
 
@@ -1244,7 +1268,15 @@ async function init() {
     await signOut(auth);
   });
   $('#backButton').addEventListener('click', goBack);
-  $('#previewButton').addEventListener('click', openPreview);
+  $('#previewButton').addEventListener('click', () => {
+    if (activeWorkspace === 'celebrationStudio') {
+      const preview = window.CyberALFACelebrationPreview;
+      if (typeof preview !== 'function') { setStatus('Celebration preview is still loading. Try again in a moment.', 'bad'); return; }
+      preview(content.celebration || {});
+      return;
+    }
+    openPreview();
+  });
   $('#closePreviewButton').addEventListener('click', () => {
     $('#previewWrap').classList.remove('open');
     $('#previewWrap').setAttribute('aria-hidden', 'true');
